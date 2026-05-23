@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Arduino Radar Simulator</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #000;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: flex-start;
+      min-height: 100vh;
+      padding: 2rem;
+      font-family: 'Courier New', monospace;
+      color: #00ff44;
+    }
+    h1 {
+      font-size: 18px;
+      letter-spacing: 3px;
+      color: #00ff44;
+      margin-bottom: 1.5rem;
+      text-transform: uppercase;
+    }
+    #status-bar {
+      display: flex;
+      gap: 24px;
+      margin-bottom: 1rem;
+      align-items: center;
+    }
+    .status-pill {
+      padding: 6px 18px;
+      border-radius: 20px;
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 1.5px;
+      transition: all 0.2s;
+    }
+    .pill-clear    { background: #003300; color: #00ff44; border: 1.5px solid #00ff44; }
+    .pill-detected { background: #330000; color: #ff3322; border: 1.5px solid #ff3322; }
+    #dist-label { color: #aaffaa; font-size: 13px; letter-spacing: 1px; }
+    canvas { border-radius: 50%; display: block; }
+    #controls {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+      margin-top: 1.2rem;
+    }
+    #controls label { color: #33ff66; font-size: 12px; letter-spacing: 1px; }
+    .ctrl-row { display: flex; align-items: center; gap: 12px; }
+    input[type=range] { width: 200px; accent-color: #00ff44; }
+    #threshold-val { color: #00ff44; font-size: 13px; font-weight: 700; min-width: 40px; }
+    button {
+      background: transparent;
+      color: #00ff44;
+      border: 1px solid #00ff44;
+      padding: 7px 22px;
+      font-family: 'Courier New', monospace;
+      font-size: 12px;
+      letter-spacing: 1.5px;
+      cursor: pointer;
+      border-radius: 4px;
+      transition: background 0.15s, color 0.15s;
+    }
+    button:hover { background: #00ff44; color: #000; }
+    #serial-log {
+      margin-top: 1rem;
+      background: #0a0a0a;
+      border: 1px solid #1a3a1a;
+      border-radius: 6px;
+      padding: 8px 14px;
+      width: 340px;
+      max-height: 120px;
+      overflow-y: auto;
+      font-size: 11px;
+      color: #33aa55;
+      letter-spacing: 0.5px;
+    }
+  </style>
+</head>
+<body>
+
+<h1>Arduino HC-SR04 Radar</h1>
+
+<div id="status-bar">
+  <div class="status-pill pill-clear" id="status-pill">CLEAR</div>
+  <div id="dist-label">DIST: -- cm</div>
+</div>
+
+<canvas id="radar" width="340" height="340"></canvas>
+
+<div id="controls">
+  <div class="ctrl-row">
+    <label for="threshold-slider">DETECTION RANGE:</label>
+    <input type="range" id="threshold-slider" min="5" max="200" value="30" step="1">
+    <span id="threshold-val">30 cm</span>
+  </div>
+  <button id="sim-btn">▶ SIMULATE OBJECT</button>
+</div>
+
+<div id="serial-log">
+  <div style="color:#0f5f0f">// Serial Monitor (9600 baud)</div>
+  <div style="color:#0f5f0f">// === RADAR SYSTEM ONLINE ===</div>
+</div>
+
+<script>
+  const canvas = document.getElementById('radar');
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  const cx = W / 2, cy = H / 2;
+  const R = W / 2 - 14;
+
+  let angle = 0, threshold = 30, simulateObject = false;
+  let simPhase = 0, detected = false, blips = [], frameCount = 0;
+
+  const slider = document.getElementById('threshold-slider');
+  const threshVal = document.getElementById('threshold-val');
+  const statusPill = document.getElementById('status-pill');
+  const distLabel = document.getElementById('dist-label');
+  const simBtn = document.getElementById('sim-btn');
+  const log = document.getElementById('serial-log');
+
+  slider.addEventListener('input', () => {
+    threshold = parseInt(slider.value);
+    threshVal.textContent = threshold + ' cm';
+  });
+
+  simBtn.addEventListener('click', () => {
+    simulateObject = !simulateObject;
+    simBtn.textContent = simulateObject ? '◼ STOP OBJECT' : '▶ SIMULATE OBJECT';
+    simBtn.style.color = simulateObject ? '#ff4422' : '#00ff44';
+    simBtn.style.borderColor = simulateObject ? '#ff4422' : '#00ff44';
+  });
+
+  function getDistance() {
+    if (!simulateObject) return 999;
+    simPhase += 0.018;
+    return 20 + 12 * Math.sin(simPhase);
+  }
+
+  function polarToXY(angleDeg, dist) {
+    const a = (angleDeg - 90) * Math.PI / 180;
+    const r = (dist / 400) * R;
+    return { x: cx + r * Math.cos(a), y: cy + r * Math.sin(a) };
+  }
+
+  function drawGrid() {
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = '#000d00';
+    ctx.beginPath();
+    ctx.arc(cx, cy, R, 0, Math.PI * 2);
+    ctx.fill();
+
+    [0.25, 0.5, 0.75, 1.0].forEach((f, i) => {
+      ctx.beginPath();
+      ctx.arc(cx, cy, f * R, 0, Math.PI * 2);
+      ctx.strokeStyle = i === 3 ? '#005500' : '#002200';
+      ctx.lineWidth = i === 3 ? 1.2 : 0.7;
+      ctx.stroke();
+      ctx.fillStyle = '#004400';
+      ctx.font = '10px Courier New';
+      ctx.textAlign = 'left';
+      ctx.fillText(Math.round(f * 400) + 'cm', cx + f * R + 3, cy + 3);
+    });
+
+    for (let i = 0; i < 12; i++) {
+      const a = (i * 30 - 90) * Math.PI / 180;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx + R * Math.cos(a), cy + R * Math.sin(a));
+      ctx.strokeStyle = '#001800';
+      ctx.lineWidth = 0.5;
+      ctx.stroke();
+      const lx = cx + (R + 10) * Math.cos(a);
+      const ly = cy + (R + 10) * Math.sin(a);
+      ctx.fillStyle = '#006600';
+      ctx.font = '9px Courier New';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(i * 30 + '°', lx, ly);
+    }
+
+    const thR = (Math.min(threshold, 400) / 400) * R;
+    ctx.beginPath();
+    ctx.arc(cx, cy, thR, 0, Math.PI * 2);
+    ctx.strokeStyle = detected ? 'rgba(255,50,20,0.5)' : 'rgba(0,255,80,0.3)';
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([6, 4]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  function drawSweep() {
+    for (let i = 0; i < 55; i++) {
+      const a0 = (angle - i * 1.2 - 90) * Math.PI / 180;
+      const a1 = (angle - (i + 1) * 1.2 - 90) * Math.PI / 180;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.arc(cx, cy, R - 1, a0, a1, true);
+      ctx.closePath();
+      ctx.fillStyle = `rgba(0,255,70,${(1 - i / 55) * 0.38})`;
+      ctx.fill();
+    }
+    const a = (angle - 90) * Math.PI / 180;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + R * Math.cos(a), cy + R * Math.sin(a));
+    ctx.strokeStyle = '#00ff44';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }
+
+  function drawBlips() {
+    blips = blips.filter(b => b.life > 0);
+    blips.forEach(b => {
+      const alpha = b.life / 60;
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, 5 + (1 - alpha) * 4, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(255,40,20,${alpha * 0.6})`;
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, 3, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(255,80,60,${alpha})`;
+      ctx.fill();
+      b.life--;
+    });
+  }
+
+  function logSerial(dist, status) {
+    if (frameCount % 30 !== 0) return;
+    const line = document.createElement('div');
+    line.style.color = status === 'DETECTED' ? '#ff5533' : '#33aa55';
+    line.textContent = `DIST:${dist} STATUS:${status}`;
+    log.appendChild(line);
+    if (log.children.length > 20) log.removeChild(log.children[2]);
+    log.scrollTop = log.scrollHeight;
+  }
+
+  function animate() {
+    frameCount++;
+    angle = (angle + 1.2) % 360;
+    const dist = getDistance();
+    detected = dist <= threshold && dist > 0 && dist < 999;
+
+    statusPill.textContent = detected ? 'DETECTED' : 'CLEAR';
+    statusPill.className = 'status-pill ' + (detected ? 'pill-detected' : 'pill-clear');
+    distLabel.textContent = 'DIST: ' + (dist < 400 ? Math.round(dist) + ' cm' : '-- cm');
+    logSerial(dist < 400 ? Math.round(dist) : 999, detected ? 'DETECTED' : 'CLEAR');
+
+    drawGrid();
+    drawSweep();
+    if (detected) {
+      const pos = polarToXY(angle, dist);
+      blips.push({ x: pos.x, y: pos.y, life: 60 });
+    }
+    drawBlips();
+
+    ctx.beginPath();
+    ctx.arc(cx, cy, 3, 0, Math.PI * 2);
+    ctx.fillStyle = '#00ff44';
+    ctx.fill();
+
+    requestAnimationFrame(animate);
+  }
+
+  animate();
+</script>
+</body>
+</html>
